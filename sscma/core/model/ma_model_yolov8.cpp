@@ -31,7 +31,8 @@ YoloV8::YoloV8(Engine* p_engine_) : Detector(p_engine_, "YoloV8", MA_MODEL_TYPE_
     int s = w >> 5, m = w >> 4, l = w >> 3;
 
     num_record_ = (s * s + m * m + l * l);
-    num_class_  = outputs_[1].shape.dims[1];
+    // Layout checked by isValid(): outputs 0-2 are box, outputs 3-5 are class scores.
+    num_class_  = outputs_[3].shape.dims[1];
 }
 
 YoloV8::~YoloV8() {}
@@ -127,14 +128,14 @@ ma_err_t YoloV8::postProcessI8() {
                 if (target < 0)
                     continue;
 
-                float score = ma::math::dequantizeValue(max, outputs_[i].quant_param.scale, outputs_[i].quant_param.zero_point);
+                float score = ma::math::dequantizeValue(max, outputs_[i + 3].quant_param.scale, outputs_[i + 3].quant_param.zero_point);
 
                 if (score > score_threshold_non_sigmoid) {
                     float rect[4];
                     float before_dfl[dfl_len * 4];
                     offset = j * grid_w + k;
                     for (int b = 0; b < dfl_len * 4; b++) {
-                        before_dfl[b] = ma::math::dequantizeValue(output_box[offset], outputs_[i + 3].quant_param.scale, outputs_[i + 3].quant_param.zero_point);
+                        before_dfl[b] = ma::math::dequantizeValue(output_box[offset], outputs_[i].quant_param.scale, outputs_[i].quant_param.zero_point);
                         offset += grid_l;
                     }
                     compute_dfl(before_dfl, dfl_len, rect);
@@ -174,7 +175,7 @@ ma_err_t YoloV8::postProcessF32() {
         int grid_l          = grid_h * grid_w;
         int stride          = img_.height / grid_h;
         float* output_score = outputs_[i + 3].data.f32;
-        float* output_box   = outputs_[i + 3].data.f32;
+        float* output_box   = outputs_[i].data.f32;
         for (int j = 0; j < grid_h; j++) {
             for (int k = 0; k < grid_w; k++) {
                 int offset = j * grid_w + k;
