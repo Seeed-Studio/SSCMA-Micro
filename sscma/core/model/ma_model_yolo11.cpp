@@ -104,7 +104,11 @@ ma_err_t Yolo11::postProcessI8() {
     const auto iou_threshold                = threshold_nms_;
     const float score_threshold_non_sigmoid = ma::math::inverseSigmoid(score_threshold);
 
+#if (defined(MA_USE_ENGINE_CVI) && MA_USE_ENGINE_CVI) || defined(__linux__)
     constexpr int kTile = 256;
+#else
+    constexpr int kTile = 128;
+#endif
     int8_t max_score[kTile];
     int16_t max_cls[kTile];
     const bool use_tiled = (num_class_ <= std::numeric_limits<int16_t>::max());
@@ -218,7 +222,11 @@ ma_err_t Yolo11::postProcessF32() {
     const auto iou_threshold                = threshold_nms_;
     const float score_threshold_non_sigmoid = ma::math::inverseSigmoid(score_threshold);
 
+#if (defined(MA_USE_ENGINE_CVI) && MA_USE_ENGINE_CVI) || defined(__linux__)
     constexpr int kTile = 256;
+#else
+    constexpr int kTile = 128;
+#endif
     float max_score[kTile];
     int16_t max_cls[kTile];
     const bool use_tiled = (num_class_ <= std::numeric_limits<int16_t>::max());
