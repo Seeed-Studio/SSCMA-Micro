@@ -1,5 +1,8 @@
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <forward_list>
+#include <limits>
 #include <math.h>
 #include <vector>
 
@@ -76,7 +79,6 @@ bool YoloV8::isValid(Engine* engine) {
         }
     }
 
-
     return true;
 }
 
@@ -103,39 +105,87 @@ ma_err_t YoloV8::postProcessI8() {
     const auto iou_threshold                = threshold_nms_;
     const float score_threshold_non_sigmoid = ma::math::inverseSigmoid(score_threshold);
 
+    constexpr int kTile = 256;
+    int8_t max_score[kTile];
+    int16_t max_cls[kTile];
+    const bool use_tiled = (num_class_ <= std::numeric_limits<int16_t>::max());
+
     for (int i = 0; i < 3; i++) {
-        int grid_h           = outputs_[i].shape.dims[2];
-        int grid_w           = outputs_[i].shape.dims[3];
-        int grid_l           = grid_h * grid_w;
-        int stride           = img_.height / grid_h;
-        int8_t* output_score = outputs_[i + 3].data.s8;
-        int8_t* output_box   = outputs_[i].data.s8;
-        for (int j = 0; j < grid_h; j++) {
-            for (int k = 0; k < grid_w; k++) {
-                int offset = j * grid_w + k;
+        if (num_class_ <= 0) {
+            continue;
+        }
+        const auto& box_out        = outputs_[i];
+        const auto& score_out      = outputs_[i + 3];
+        int grid_h                 = box_out.shape.dims[2];
+        int grid_w                 = box_out.shape.dims[3];
+        if (grid_h <= 0 || grid_w <= 0) {
+            continue;
+        }
+        int grid_l                 = grid_h * grid_w;
+        int stride                 = img_.height / grid_h;
+        const int8_t* output_score = score_out.data.s8;
+        const int8_t* output_box   = box_out.data.s8;
+        const float score_scale    = score_out.quant_param.scale;
+        const int32_t score_zp     = score_out.quant_param.zero_point;
+        const float box_scale      = box_out.quant_param.scale;
+        const int32_t box_zp       = box_out.quant_param.zero_point;
+
+        for (int base = 0; base < grid_l; base += kTile) {
+            int tile_len = std::min(kTile, grid_l - base);
+
+            if (use_tiled) {
+                const int8_t* plane0 = output_score + base;
+                for (int t = 0; t < tile_len; ++t) {
+                    max_score[t] = plane0[t];
+                    max_cls[t]   = 0;
+                }
+
+                for (int c = 1; c < num_class_; ++c) {
+                    const int8_t* cls_plane = output_score + static_cast<size_t>(c) * grid_l + base;
+                    for (int t = 0; t < tile_len; ++t) {
+                        int8_t score = cls_plane[t];
+                        if (score < max_score[t]) [[likely]] {
+                            continue;
+                        }
+                        max_score[t] = score;
+                        max_cls[t]   = static_cast<int16_t>(c);
+                    }
+                }
+            }
+
+            for (int t = 0; t < tile_len; ++t) {
+                int idx    = base + t;
                 int target = -1;
                 int8_t max = -128;
-                for (int c = 0; c < num_class_; c++) {
-                    int8_t score = output_score[offset];
-                    offset += grid_l;
-                    if (score < max) [[likely]] {
-                        continue;
+                if (use_tiled) {
+                    max    = max_score[t];
+                    target = max_cls[t];
+                } else {
+                    size_t offset = static_cast<size_t>(idx);
+                    for (int c = 0; c < num_class_; ++c) {
+                        int8_t score = output_score[offset];
+                        offset += grid_l;
+                        if (score < max) [[likely]] {
+                            continue;
+                        }
+                        max    = score;
+                        target = c;
                     }
-                    max    = score;
-                    target = c;
                 }
 
                 if (target < 0)
                     continue;
 
-                float score = ma::math::dequantizeValue(max, outputs_[i + 3].quant_param.scale, outputs_[i + 3].quant_param.zero_point);
+                float score = ma::math::dequantizeValue(max, score_scale, score_zp);
 
                 if (score > score_threshold_non_sigmoid) {
+                    int j = idx / grid_w;
+                    int k = idx % grid_w;
                     float rect[4];
                     float before_dfl[dfl_len * 4];
-                    offset = j * grid_w + k;
+                    size_t offset = static_cast<size_t>(idx);
                     for (int b = 0; b < dfl_len * 4; b++) {
-                        before_dfl[b] = ma::math::dequantizeValue(output_box[offset], outputs_[i].quant_param.scale, outputs_[i].quant_param.zero_point);
+                        before_dfl[b] = ma::math::dequantizeValue(output_box[offset], box_scale, box_zp);
                         offset += grid_l;
                     }
                     compute_dfl(before_dfl, dfl_len, rect);
@@ -169,36 +219,78 @@ ma_err_t YoloV8::postProcessF32() {
     const auto iou_threshold                = threshold_nms_;
     const float score_threshold_non_sigmoid = ma::math::inverseSigmoid(score_threshold);
 
+    constexpr int kTile = 256;
+    float max_score[kTile];
+    int16_t max_cls[kTile];
+    const bool use_tiled = (num_class_ <= std::numeric_limits<int16_t>::max());
+
     for (int i = 0; i < 3; i++) {
-        int grid_h          = outputs_[i].shape.dims[2];
-        int grid_w          = outputs_[i].shape.dims[3];
-        int grid_l          = grid_h * grid_w;
-        int stride          = img_.height / grid_h;
-        float* output_score = outputs_[i + 3].data.f32;
-        float* output_box   = outputs_[i].data.f32;
-        for (int j = 0; j < grid_h; j++) {
-            for (int k = 0; k < grid_w; k++) {
-                int offset = j * grid_w + k;
+        if (num_class_ <= 0) {
+            continue;
+        }
+        const auto& box_out       = outputs_[i];
+        const auto& score_out     = outputs_[i + 3];
+        int grid_h                = box_out.shape.dims[2];
+        int grid_w                = box_out.shape.dims[3];
+        if (grid_h <= 0 || grid_w <= 0) {
+            continue;
+        }
+        int grid_l                = grid_h * grid_w;
+        int stride                = img_.height / grid_h;
+        const float* output_score = score_out.data.f32;
+        const float* output_box   = box_out.data.f32;
+
+        for (int base = 0; base < grid_l; base += kTile) {
+            int tile_len = std::min(kTile, grid_l - base);
+
+            if (use_tiled) {
+                for (int t = 0; t < tile_len; ++t) {
+                    max_score[t] = score_threshold_non_sigmoid;
+                    max_cls[t]   = -1;
+                }
+
+                for (int c = 0; c < num_class_; ++c) {
+                    const float* cls_plane = output_score + static_cast<size_t>(c) * grid_l + base;
+                    for (int t = 0; t < tile_len; ++t) {
+                        float score = cls_plane[t];
+                        if (score < max_score[t]) [[likely]] {
+                            continue;
+                        }
+                        max_score[t] = score;
+                        max_cls[t]   = static_cast<int16_t>(c);
+                    }
+                }
+            }
+
+            for (int t = 0; t < tile_len; ++t) {
+                int idx    = base + t;
                 int target = -1;
                 float max  = score_threshold_non_sigmoid;
-                for (int c = 0; c < num_class_; c++) {
-                    float score = output_score[offset];
-                    offset += grid_l;
-                    if (score < max) [[likely]] {
-                        continue;
+                if (use_tiled) {
+                    max    = max_score[t];
+                    target = max_cls[t];
+                } else {
+                    size_t offset = static_cast<size_t>(idx);
+                    for (int c = 0; c < num_class_; ++c) {
+                        float score = output_score[offset];
+                        offset += grid_l;
+                        if (score < max) [[likely]] {
+                            continue;
+                        }
+                        max    = score;
+                        target = c;
                     }
-                    max    = score;
-                    target = c;
                 }
 
                 if (target < 0)
                     continue;
 
                 if (max > score_threshold_non_sigmoid) {
-
+                    int j = idx / grid_w;
+                    int k = idx % grid_w;
                     float rect[4];
                     float before_dfl[dfl_len * 4];
-                    offset = j * grid_w + k;
+                    size_t offset = static_cast<size_t>(idx);
                     for (int b = 0; b < dfl_len * 4; b++) {
                         before_dfl[b] = output_box[offset];
                         offset += grid_l;
@@ -225,7 +317,6 @@ ma_err_t YoloV8::postProcessF32() {
             }
         }
     }
-
 
     return MA_OK;
 }
