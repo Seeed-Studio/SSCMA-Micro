@@ -117,12 +117,12 @@ bool Yolo26Pose::isValid(Engine* engine) {
     const auto outputs_count = engine->getOutputSize();
     
     if (outputs_count == 1) {
-         // Single output pose is specific, might need more rigorous check
-         // For now, allow 1 output if input is valid
-         return true;
+        // postprocess() only decodes a single output when it is an NMS tensor
+        const auto type = engine->getOutput(0).type;
+        return (type == MA_TENSOR_TYPE_NMS_BBOX_U16 || type == MA_TENSOR_TYPE_NMS_BBOX_F32) && nmsValid(engine);
     }
 
-    if (inputs_count != 1 || outputs_count < 9) { // 3 scales * 3 heads = 9
+    if (inputs_count != 1 || outputs_count != 9) { // 3 scales * 3 heads = 9
         return false;
     }
     const auto& input_shape = engine->getInputShape(0);
@@ -139,6 +139,20 @@ bool Yolo26Pose::isValid(Engine* engine) {
 
     if (n != 1 || h < 32 || h % 32 != 0 || (c != 3 && c != 1))
         return false;
+
+    // The constructor maps outputs as Box[1,4,H,W], Cls[1,C,H,W], Kpt[1,3K,H,W] per scale
+    for (size_t i = 0; i < 9; i += 3) {
+        const auto box = engine->getOutputShape(i);
+        const auto cls = engine->getOutputShape(i + 1);
+        const auto kpt = engine->getOutputShape(i + 2);
+        if (box.size != 4 || cls.size != 4 || kpt.size != 4)
+            return false;
+        const int gh = box.dims[2], gw = box.dims[3];
+        if (box.dims[1] != 4 || cls.dims[1] < 1 || kpt.dims[1] < 3 || kpt.dims[1] % 3 != 0)
+            return false;
+        if (gh < 1 || h % gh != 0 || cls.dims[2] != gh || cls.dims[3] != gw || kpt.dims[2] != gh || kpt.dims[3] != gw)
+            return false;
+    }
 
     return true;
 }

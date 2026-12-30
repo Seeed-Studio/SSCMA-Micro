@@ -46,8 +46,9 @@ Yolo26Seg::Yolo26Seg(Engine* p_engine_) : Segmentor(p_engine_, "Yolo26Seg", MA_M
 Yolo26Seg::~Yolo26Seg() {}
 
 bool Yolo26Seg::isValid(Engine* engine) {
-    // Basic validation
-    return engine->getOutputSize() > 1; 
+    // postprocess() is not implemented yet (always MA_ENOTSUP): accept no model
+    (void)engine;
+    return false;
 }
 
 ma_err_t Yolo26Seg::postProcessF32() {
