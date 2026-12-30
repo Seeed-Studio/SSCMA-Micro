@@ -16,10 +16,11 @@ namespace ma::utils {
 
 template <typename T, std::enable_if_t<std::is_base_of<ma_bbox_t, T>::value, bool> = true>
 inline float compute_iou(const T& box1, const T& box2) {
-    const float x1    = std::max(box1.x, box2.x);
-    const float y1    = std::max(box1.y, box2.y);
-    const float x2    = std::min(box1.x + box1.w, box2.x + box2.w);
-    const float y2    = std::min(box1.y + box1.h, box2.y + box2.h);
+    // ma_bbox_t (x, y) is the box centre
+    const float x1    = std::max(box1.x - box1.w * 0.5f, box2.x - box2.w * 0.5f);
+    const float y1    = std::max(box1.y - box1.h * 0.5f, box2.y - box2.h * 0.5f);
+    const float x2    = std::min(box1.x + box1.w * 0.5f, box2.x + box2.w * 0.5f);
+    const float y2    = std::min(box1.y + box1.h * 0.5f, box2.y + box2.h * 0.5f);
     const float w     = std::max(0.0f, x2 - x1);
     const float h     = std::max(0.0f, y2 - y1);
     const float inter = w * h;
